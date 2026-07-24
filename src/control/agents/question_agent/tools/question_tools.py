@@ -572,6 +572,9 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                 repair_target = repair_decision.repair_target
                 repair_summary = repair_decision.rationale
                 if repair_target == "testcase":
+                    failing_sample_indexes, failing_hidden_indexes = (
+                        self._failed_result_indexes(validation_report)
+                    )
                     sample_tests, hidden_tests = self._repair_failed_test_cases(
                         state=state,
                         source_code=source_code,
@@ -579,6 +582,30 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                         sample_tests=sample_tests,
                         hidden_tests=hidden_tests,
                         round_number=round_number,
+                    )
+                    focused_sample_tests = self._select_tests_by_indexes(
+                        sample_tests,
+                        failing_sample_indexes,
+                    )
+                    focused_hidden_tests = self._select_tests_by_indexes(
+                        hidden_tests,
+                        failing_hidden_indexes,
+                    )
+                    focused_report = self._validate_source_against_tests(
+                        language=language,
+                        source_code=source_code,
+                        sample_tests=focused_sample_tests,
+                        hidden_tests=focused_hidden_tests,
+                        rounds=[],
+                        time_limit_seconds=state.get("execution_time_limit_seconds"),
+                        memory_limit_kb=(state.get("memory_limit_mb", 256) * 1024),
+                        **self._answer_validation_kwargs(state),
+                    )
+                    repaired_report = self._merge_focused_validation_report(
+                        validation_report,
+                        focused_report,
+                        sample_indexes=failing_sample_indexes,
+                        hidden_indexes=failing_hidden_indexes,
                     )
                 else:
                     repaired_solution = self._repair_reference_solution(
@@ -590,16 +617,16 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                         round_number=round_number,
                     )
                     source_code = repaired_solution
-                repaired_report = self._validate_source_against_tests(
-                    language=language,
-                    source_code=source_code,
-                    sample_tests=sample_tests,
-                    hidden_tests=hidden_tests,
-                    rounds=[],
-                    time_limit_seconds=state.get("execution_time_limit_seconds"),
-                    memory_limit_kb=(state.get("memory_limit_mb", 256) * 1024),
-                    **self._answer_validation_kwargs(state),
-                )
+                    repaired_report = self._validate_source_against_tests(
+                        language=language,
+                        source_code=source_code,
+                        sample_tests=sample_tests,
+                        hidden_tests=hidden_tests,
+                        rounds=[],
+                        time_limit_seconds=state.get("execution_time_limit_seconds"),
+                        memory_limit_kb=(state.get("memory_limit_mb", 256) * 1024),
+                        **self._answer_validation_kwargs(state),
+                    )
                 round_status = round_status.model_copy(
                     update={
                         "status": (
@@ -704,6 +731,9 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
             )
 
         final_round_number = min(round_number, ADVERSARIAL_VALIDATION_ROUNDS + 1)
+        failing_sample_indexes, failing_hidden_indexes = self._failed_result_indexes(
+            validation_report,
+        )
         repaired_sample_tests, repaired_hidden_tests = self._repair_failed_test_cases(
             state=state,
             source_code=source_code,
@@ -712,15 +742,29 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
             hidden_tests=hidden_tests,
             round_number=final_round_number,
         )
-        repaired_report = self._validate_source_against_tests(
+        focused_sample_tests = self._select_tests_by_indexes(
+            repaired_sample_tests,
+            failing_sample_indexes,
+        )
+        focused_hidden_tests = self._select_tests_by_indexes(
+            repaired_hidden_tests,
+            failing_hidden_indexes,
+        )
+        focused_report = self._validate_source_against_tests(
             language=language,
             source_code=source_code,
-            sample_tests=repaired_sample_tests,
-            hidden_tests=repaired_hidden_tests,
+            sample_tests=focused_sample_tests,
+            hidden_tests=focused_hidden_tests,
             rounds=[],
             time_limit_seconds=state.get("execution_time_limit_seconds"),
             memory_limit_kb=(state.get("memory_limit_mb", 256) * 1024),
             **self._answer_validation_kwargs(state),
+        )
+        repaired_report = self._merge_focused_validation_report(
+            validation_report,
+            focused_report,
+            sample_indexes=failing_sample_indexes,
+            hidden_indexes=failing_hidden_indexes,
         )
         final_round = SolutionValidationRound(
             round_number=final_round_number,
@@ -929,6 +973,92 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                 failing_hidden_indexes,
                 repaired_hidden_cases,
             ),
+        )
+
+    @staticmethod
+    def _failed_result_indexes(
+        validation_report: SolutionValidationReport,
+    ) -> tuple[set[int], set[int]]:
+        return (
+            {
+                result.index
+                for result in validation_report.results
+                if result.bucket == "sample" and not result.passed
+            },
+            {
+                result.index
+                for result in validation_report.results
+                if result.bucket == "hidden" and not result.passed
+            },
+        )
+
+    @staticmethod
+    def _select_tests_by_indexes(
+        test_cases: list[TestCase],
+        indexes: set[int],
+    ) -> list[TestCase]:
+        return [
+            test_case
+            for index, test_case in enumerate(test_cases, start=1)
+            if index in indexes
+        ]
+
+    @staticmethod
+    def _merge_focused_validation_report(
+        previous_report: SolutionValidationReport,
+        focused_report: SolutionValidationReport,
+        *,
+        sample_indexes: set[int],
+        hidden_indexes: set[int],
+    ) -> SolutionValidationReport:
+        sample_index_list = sorted(sample_indexes)
+        hidden_index_list = sorted(hidden_indexes)
+        merged_results = {
+            (result.bucket, result.index): result for result in previous_report.results
+        }
+
+        for result in focused_report.results:
+            if result.bucket == "sample":
+                if result.index < 1 or result.index > len(sample_index_list):
+                    continue
+                original_index = sample_index_list[result.index - 1]
+            else:
+                if result.index < 1 or result.index > len(hidden_index_list):
+                    continue
+                original_index = hidden_index_list[result.index - 1]
+            merged_results[(result.bucket, original_index)] = result.model_copy(
+                update={"index": original_index},
+            )
+
+        ordered_results = [
+            merged_results[key]
+            for key in sorted(
+                merged_results,
+                key=lambda item: (0 if item[0] == "sample" else 1, item[1]),
+            )
+        ]
+        passed_count = sum(1 for result in ordered_results if result.passed)
+        failed_count = len(ordered_results) - passed_count
+        status: Literal["passed", "failed"] = (
+            "passed" if failed_count == 0 else "failed"
+        )
+        summary = (
+            f"Reference solution passed {passed_count}/{len(ordered_results)} "
+            "execution checks."
+            if status == "passed"
+            else (
+                f"Reference solution failed {failed_count} of "
+                f"{len(ordered_results)} execution checks."
+            )
+        )
+        return previous_report.model_copy(
+            update={
+                "status": status,
+                "summary": summary,
+                "passed_count": passed_count,
+                "failed_count": failed_count,
+                "results": ordered_results,
+            },
         )
 
     def _repair_reference_solution(
@@ -1503,26 +1633,24 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
         answer_validation_mode: str | AnswerValidationMode,
         output_checker: str,
     ) -> list[SolutionValidationCaseResult]:
-        """Execute and publish one validation case at a time for live SSE updates."""
+        """Execute a testcase bucket in one batch while streaming case updates."""
 
         case_results: list[SolutionValidationCaseResult] = []
         bucket_label = "Sample" if bucket == "sample" else "Hidden"
         for index, test_case in enumerate(test_cases, start=1):
             overall_index = overall_offset + index
-            base_event = {
-                "validation_pass": validation_pass,
-                "test_bucket": bucket,
-                "test_index": index,
-                "bucket_total": len(test_cases),
-                "overall_index": overall_index,
-                "overall_total": total_cases,
-                "test_language": language,
-                "test_input": test_case.input,
-                "expected_output": test_case.expected_output,
-            }
             progress_context.callback(
                 {
-                    **base_event,
+                    **self._validation_case_base_event(
+                        validation_pass=validation_pass,
+                        bucket=bucket,
+                        index=index,
+                        bucket_total=len(test_cases),
+                        overall_index=overall_index,
+                        overall_total=total_cases,
+                        language=language,
+                        test_case=test_case,
+                    ),
                     "type": "validation_case_start",
                     "message": (
                         f"Running {bucket_label.lower()} test {index} of "
@@ -1532,19 +1660,30 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                     "test_status": "Running",
                 }
             )
-            try:
-                raw_results, _, _ = self._execution_adapter.execute_batch(
-                    source_code=source_code,
-                    language=language,
-                    test_cases=[test_case],
-                    run_type=run_type,
-                    time_limit_seconds=time_limit_seconds,
-                    memory_limit_kb=memory_limit_kb,
-                )
-            except Exception as exc:
+
+        try:
+            raw_results, _, _ = self._execution_adapter.execute_batch(
+                source_code=source_code,
+                language=language,
+                test_cases=test_cases,
+                run_type=run_type,
+                time_limit_seconds=time_limit_seconds,
+                memory_limit_kb=memory_limit_kb,
+            )
+        except Exception as exc:
+            for index, test_case in enumerate(test_cases, start=1):
                 progress_context.callback(
                     {
-                        **base_event,
+                        **self._validation_case_base_event(
+                            validation_pass=validation_pass,
+                            bucket=bucket,
+                            index=index,
+                            bucket_total=len(test_cases),
+                            overall_index=overall_offset + index,
+                            overall_total=total_cases,
+                            language=language,
+                            test_case=test_case,
+                        ),
                         "type": "validation_case_result",
                         "message": f"{bucket_label} test {index} could not run.",
                         "test_outcome": "error",
@@ -1553,9 +1692,22 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                         "error_message": str(exc),
                     }
                 )
-                raise
+            raise
 
-            if not raw_results:
+        raw_result_by_index = {result.index: result for result in raw_results}
+        for index, test_case in enumerate(test_cases, start=1):
+            base_event = self._validation_case_base_event(
+                validation_pass=validation_pass,
+                bucket=bucket,
+                index=index,
+                bucket_total=len(test_cases),
+                overall_index=overall_offset + index,
+                overall_total=total_cases,
+                language=language,
+                test_case=test_case,
+            )
+            raw_result = raw_result_by_index.get(index)
+            if raw_result is None:
                 case_result = SolutionValidationCaseResult(
                     bucket=bucket,
                     index=index,
@@ -1567,7 +1719,7 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                 )
             else:
                 result = apply_answer_validation(
-                    raw_results[0],
+                    raw_result,
                     mode=answer_validation_mode,
                     checker_source=output_checker,
                 )
@@ -1615,6 +1767,30 @@ class QuestionAgentToolsMixin(QuestionAgentUtilsMixin):
                 }
             )
         return case_results
+
+    @staticmethod
+    def _validation_case_base_event(
+        *,
+        validation_pass: int,
+        bucket: Literal["sample", "hidden"],
+        index: int,
+        bucket_total: int,
+        overall_index: int,
+        overall_total: int,
+        language: str,
+        test_case: TestCase,
+    ) -> dict[str, Any]:
+        return {
+            "validation_pass": validation_pass,
+            "test_bucket": bucket,
+            "test_index": index,
+            "bucket_total": bucket_total,
+            "overall_index": overall_index,
+            "overall_total": overall_total,
+            "test_language": language,
+            "test_input": test_case.input,
+            "expected_output": test_case.expected_output,
+        }
 
     @staticmethod
     def _validation_case_outcome(

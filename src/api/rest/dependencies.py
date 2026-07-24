@@ -12,6 +12,7 @@ from config.settings import Settings, get_settings
 from core.exceptions.auth import AuthorizationError
 from core.services.assessment_service import AssessmentService
 from core.services.candidate_session_service import CandidateSessionService
+from core.services.notification_service import NotificationService
 from core.services.question_bank_service import QuestionBankService
 from core.services.role_service import RoleService
 from data.clients.database import session_dependency
@@ -69,6 +70,15 @@ def get_assessment_service(
     """Return the assessment orchestration service."""
 
     return AssessmentService(session, settings)
+
+
+def get_notification_service(
+    session: Annotated[Session, Depends(database_session_dependency)],
+    settings: Annotated[Settings, Depends(settings_dependency)],
+) -> NotificationService:
+    """Return the recruiter notification service."""
+
+    return NotificationService(session, settings)
 
 
 def get_candidate_session_service(

@@ -202,6 +202,21 @@ class Settings(BaseSettings):
         "postgresql+psycopg://cap_user:cap_password@localhost:55432/cap_core"
     )
     auto_create_recruiter_role: bool = True
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        validation_alias=AliasChoices("REDIS_URL", "CELERY_BROKER_URL"),
+        description="Redis connection URL for notification pub/sub push.",
+    )
+    notification_channel_prefix: str = Field(
+        default="notifications",
+        description="Redis channel prefix for recruiter notification events.",
+    )
+    notification_stream_heartbeat_seconds: float = Field(
+        default=20.0,
+        ge=1.0,
+        le=120.0,
+        description="Idle heartbeat interval for the notification SSE stream.",
+    )
 
     @model_validator(mode="after")
     def require_production_secrets(self) -> "Settings":

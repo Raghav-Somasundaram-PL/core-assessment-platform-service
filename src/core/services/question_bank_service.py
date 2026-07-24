@@ -1097,12 +1097,12 @@ class QuestionBankService:
         sample_tests = [
             case.model_copy(update={"is_sample": True})
             for case in sample_test_cases
-            if case.input.strip() and case.expected_output.strip()
+            if case.expected_output.strip()
         ]
         hidden_tests = [
             case.model_copy(update={"is_sample": False})
             for case in hidden_test_cases
-            if case.input.strip() and case.expected_output.strip()
+            if case.expected_output.strip()
         ]
         if not source:
             return SolutionValidationReport(
@@ -1258,12 +1258,9 @@ class QuestionBankService:
 
     @staticmethod
     def _has_complete_test_case(test_cases: list[TestCase]) -> bool:
-        """Return true when at least one test has input and expected output."""
+        """Return true when at least one test has an expected output."""
 
-        return any(
-            test_case.input.strip() and test_case.expected_output.strip()
-            for test_case in test_cases
-        )
+        return any(test_case.expected_output.strip() for test_case in test_cases)
 
     @staticmethod
     def _normalize_solution_language(language: str) -> str:
